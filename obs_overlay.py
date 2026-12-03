@@ -55,6 +55,8 @@ from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Callable, Deque, Dict, List, Optional, Tuple
 
+from race_page import STR_RACE_PAGE
+
 N_DEFAULT_PORT = 8765
 N_KEEP_EVENTS = 500        # 독이 위로 스크롤해서 볼 수 있는 이전 채팅 수 (lines 옵션 최대와 같게)
 STR_HOST = "127.0.0.1"
@@ -342,6 +344,11 @@ class _Handler(BaseHTTPRequestHandler):
                        .replace("@@ALERT@@", json.dumps(strAlert).replace("</", "<\\/")))
             self._Send(200, strPage.encode("utf-8"), "text/html; charset=utf-8",
                        strFrameSrc=urllib.parse.urlparse(strAlert).netloc if strAlert else "")
+        elif objUrl.path == "/race":
+            self._Send(200, STR_RACE_PAGE.encode("utf-8"), "text/html; charset=utf-8")
+        elif objUrl.path == "/racedata":
+            strHave = urllib.parse.parse_qs(objUrl.query).get("have", [""])[0]
+            self._SendJson(200, objOverlay.GetRace(strHave))
         elif objUrl.path == "/status":
             self._SendJson(200, objOverlay.GetStatus())
         elif objUrl.path == "/events":
@@ -429,10 +436,30 @@ class OverlayServer:
         self.fnNoticeClose: Optional[Callable[[str], None]] = None  # 알림 닫기 (프로그램 쪽 알림도 같이 꺼요)
         self.fLastPairAt = 0.0
         self.dictStatus: Dict = {}   # 방송 상태 (메인 창이 새로고침할 때마다 갱신)
+        self.nRaceId = 0             # 뽑기 경주 번호 (새 경주마다 올라가요)
+        self.dictRace: Optional[dict] = None
+        self.fRaceStartAt = 0.0
 
     @property
     def bIsRunning(self) -> bool:
         return self.objHttpd is not None
+
+    def SetRace(self, dictRace: Optional[dict]) -> None:
+        """새 경주를 올리거나(None 이면 화면 지우기)."""
+        with self.objLock:
+            self.nRaceId = max(self.nRaceId + 1, int(time.time()))
+            self.dictRace = dictRace
+            self.fRaceStartAt = time.monotonic()
+
+    def RaceUrl(self) -> str:
+        return f"http://{STR_HOST}:{self.nPort}/race" if self.bIsRunning else ""
+
+    def GetRace(self, strHave: str = "") -> dict:
+        """화면이 이미 가진 번호면 번호만, 아니면 경주 전체. 중간에 새로고침해도 같은 경주를 이어서 보여줘요."""
+        with self.objLock:
+            if strHave == str(self.nRaceId):
+                return {"id": self.nRaceId}
+            return {"id": self.nRaceId, "race": self.dictRace, "elapsed": time.monotonic() - self.fRaceStartAt}
 
     def Url(self) -> str:
         """방송 화면용(OBS 브라우저 소스) 주소. 보기 전용이에요."""

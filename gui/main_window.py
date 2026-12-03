@@ -66,6 +66,7 @@ from app_paths import B_TEST_MODE, DataPath, STR_APP_DIR, STR_CONFIG_NAME
 from gui.alarm import DonationAlarm
 from gui.alarm_dialog import AlarmSettingsDialog
 from gui.donation_window import RemoteControlUrl
+from gui.race_window import RaceWindow
 from gui.remote_panel import RemotePanel
 import discord_games
 import whats_new
@@ -252,6 +253,7 @@ class MainWindow(QMainWindow):
         self.objStreamWindow = StreamToolsWindow(self.objChatHub, self.objChatWindow,
                                                  self.objDonationWindow, self.objMissionWindow)
         self.listActiveWorkers = []  # 일꾼이 일하는 도중 사라지지 않도록 붙잡아 두는 목록
+        self.dlgRace: Optional[RaceWindow] = None  # 시청자 뽑기 경주 (처음 열 때 만들어요)
 
         # 방송 도우미(채팅 + 후원 + 미션)를 따로 뜨는 창이 아니라 메인 화면 가운데에 넣어요.
         # (메인 창이 보이면 채팅 연결을 잡아요 → 프로그램을 켜면 바로 채팅이 보여요)
@@ -388,6 +390,12 @@ class MainWindow(QMainWindow):
         self._UpdateStreamButton(self.objStreamWindow.nPending, self.objStreamWindow.nActiveMissions)
         return objHeader
 
+    def _OpenRaceWindow(self) -> None:
+        if self.dlgRace is None:
+            self.dlgRace = RaceWindow(self.objChatHub, self.objOverlay,
+                                      fnEnsureOverlay=lambda: self.actObs.setChecked(True), fnLog=self.Log, objParent=self)
+        self._OpenWindow(self.dlgRace)
+
     def _BuildMenu(self) -> None:
         """맨 위 메뉴: 자주 안 쓰는 화면은 여기서 눌러서 열어요."""
         objMenuBar = self.menuBar()
@@ -402,6 +410,7 @@ class MainWindow(QMainWindow):
         objBroadcast.addAction("로그아웃", self.OnLogoutClicked)
 
         objView = objMenuBar.addMenu("보기(&V)")
+        objView.addAction("시청자 뽑기 (달리기 경주)...", self._OpenRaceWindow)
         objView.addAction("방송 상태 (치지직 · 스팀)...", lambda: self._OpenWindow(self.dlgStatus))
         objView.addAction("게임 짝...", lambda: self._OpenWindow(self.dlgGameMap))
         objView.addAction("로그...", lambda: self._OpenWindow(self.dlgLog))
