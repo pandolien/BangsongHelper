@@ -13,6 +13,25 @@ function fit(){SC=Math.min(innerWidth/W,innerHeight/H);const d=devicePixelRatio|
 addEventListener('resize',fit);fit();
 function at(i,t){const r=G.runners[i],f=Math.max(0,t)/G.frameSec,n=Math.min(Math.floor(f),r.frames.length-1),a=r.frames[n],b=r.frames[Math.min(n+1,r.frames.length-1)],j=Math.abs(b[0]-a[0])>6;
 return{z:r.finish&&t>r.finish?L+Math.min((t-r.finish)*10,4):j?a[0]:a[0]+(b[0]-a[0])*Math.min(f-n,1),k:t>0?a[1]:null,sh:a[2]}}
+// 소리: 파일 없이 브라우저가 직접 만들어요. 주소 뒤에 ?sound=0 (끄기) · ?volume=0~100
+const Q=new URLSearchParams(location.search),VOL=Q.get('sound')==='0'?0:Math.max(0,Math.min(100,Number(Q.get('volume')??40)||0))/100;
+let AC=null,OUT=null,prev=null,beat=0,heard=0;
+function audio(){if(!VOL)return null;try{if(!AC){AC=new AudioContext();OUT=AC.createGain();OUT.gain.value=VOL;OUT.connect(AC.destination)}if(AC.state==='suspended')AC.resume()}catch(_){return null}return AC.state==='running'?AC:null}
+addEventListener('pointerdown',audio);
+function tone(f,dur,type,vol,delay,to){const a=audio();if(!a)return;heard++;const t=a.currentTime+(delay||0),o=a.createOscillator(),g=a.createGain();o.type=type||'square';o.frequency.setValueAtTime(f,t);if(to)o.frequency.exponentialRampToValueAtTime(to,t+dur);
+g.gain.setValueAtTime(vol||.2,t);g.gain.exponentialRampToValueAtTime(.001,t+dur);o.connect(g);g.connect(OUT);o.start(t);o.stop(t+dur)}
+const seq=(list,gap,dur,type,vol)=>list.forEach((f,i)=>tone(f,dur,type,vol,i*gap));
+const MELODY=[523,659,784,659,587,698,880,698,523,659,784,1047,988,784,659,587],BASS=[131,147,131,196];
+const SFX={swap:()=>seq([392,784,392,784],.08,.1,'sine',.3),star:()=>seq([784,988,1175,1568],.07,.12,'triangle',.3),rocket:()=>tone(200,.6,'sawtooth',.18,0,1200),giant:()=>tone(110,.5,'square',.2,0,330),
+boost:()=>tone(330,.25,'square',.15,0,990),spring:()=>tone(250,.3,'sine',.3,0,900),shield:()=>seq([660,880],.08,.15,'sine',.25),banana:()=>tone(900,.35,'sine',.25,0,180),mud:()=>tone(160,.35,'triangle',.35,0,60),
+ice:()=>seq([1760,1480,1245],.06,.12,'sine',.18),missile:()=>{tone(1200,.55,'sawtooth',.15,0,300);tone(90,.4,'square',.3,.55,40)},bolt:()=>tone(1500,.3,'sawtooth',.22,0,70)};
+function itemSound(m){const k=Object.keys(SFX).find(n=>m.includes(G.names[n]));if(m.includes('막음')||m.includes('무적'))SFX.shield();else if(k)SFX[k]()}
+function sounds(){if(!G)return;const p=prev;prev=e;if(p===null)return;const cross=t=>p<t&&e>=t;
+for(const t of[-3,-2,-1])if(cross(t))tone(440,.18,'square',.25);if(cross(0)){tone(880,.5,'square',.3);beat=0}
+G.log.forEach(m=>{if(cross(m.t))itemSound(m.msg)});
+const v=G.event;if(v){for(const d of[0,.5,1])if(cross(v.t+d))tone(700,.35,'sawtooth',.2,0,350);if(cross(v.t+1.5)){if(v.kind=='tornado')seq([200,300,450,300,450,675,450,675,900],.25,.3,'sine',.3);else{tone(120,1.2,'sawtooth',.4,0,30);tone(60,1.5,'square',.3,0,25)}}}
+if(cross(G.winTime))seq([523,659,784],.1,.2,'square',.25);if(cross(G.winTime+2)){seq([523,523,523,659,784,659,784],.16,.22,'square',.25);tone(1047,.9,'triangle',.35,1.12)}
+if(e>=0&&e<G.winTime&&!ev()){const n=Math.floor(e/.2);if(n!==beat){beat=n;tone(MELODY[n%16],.14,'triangle',.12);if(n%2==0)tone(BASS[Math.floor(n/8)%4],.18,'square',.07)}}}
 function ev(){const v=G.event;if(!v)return null;const d=e-v.t;if(d<0||d>=4)return null;return{kind:v.kind,hit:v.hit,warn:d<1.5,p:Math.max(0,(d-1.5)/2.5),d}}
 const sub=(a,b)=>[a[0]-b[0],a[1]-b[1],a[2]-b[2]],dot=(a,b)=>a[0]*b[0]+a[1]*b[1]+a[2]*b[2],nz=a=>{const l=Math.hypot(...a);return a.map(v=>v/l)},cr=(a,b)=>[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]];
 function setCam(p,t,f,w,h){const F=nz(sub(t,p)),r=nz(cr([0,1,0],F));K={p,F,r,u:cr(F,r),f,w,h}}
@@ -66,12 +85,14 @@ if(q.sh)for(let j=0;j<5;j++){const a=e*5+j*1.26;box(X+Math.cos(a)*.9,1,Z+Math.si
 const d=sub([X,2.6+y+(k=='giant'?1.4:0)+(i%2)*.6,Z],K.p),p=dot(d,K.F);if(p>1){const px=w/2+dot(d,K.r)*K.f/p,py=h/2-dot(d,K.u)*K.f/p;tag(r.name.slice(0,10),px,py,C[i]);if(k&&w>300)tag(G.names[k],px,py-17,INK)}});
 G.log.forEach(m=>{if(m.from===undefined)return;const p=(e-m.t)/.6;if(p>0&&p<1){const X=lane(m.from)+(lane(m.to)-lane(m.from))*p,Z=st[m.from].z+(st[m.to].z-st[m.from].z)*p;box(X,2+Math.sin(p*3.14)*2,Z,.35,.35,1,'#A32D2D')}});
 tag(V[v],42,20,INK);x.restore()}
+function soundHint(){if(VOL&&AC&&AC.state!=='running')tag('화면을 한 번 클릭하면 소리가 나요',W/2,H-30,INK)}
 function txt(t,X,Y,s,col){x.font='500 '+s+'px sans-serif';x.textAlign='center';x.fillStyle=col||'#fff';x.fillText(t,X,Y)}
 function result(){const i=G.rank[0],w=G.runners[i];x.fillStyle='#222';x.fillRect(0,0,W,H);txt('우승',W/2,40,28,'#FAC775');
 x.save();x.translate(W/2-130,50);setCam([1.2,2.4,-5],[0,1.2,0],370,260,220);box(0,-.3,0,2,.3,1.5,'#EF9F27');hero(0,0,C[i],0,Math.abs(Math.sin(e*6))*.25,3,-1,true);x.restore();
 txt(w.name+' 님',W/2,318,38);txt(CN[i]+' 블록 캐릭터 · '+w.finish.toFixed(2)+'초 · 참여 '+G.total+'명',W/2,346,16,C[i]);
 txt(G.rank.slice(1,3).map((n,j)=>(j+2)+'위 '+G.runners[n].name).join('    '),W/2,384,16,'#D3D1C7')}
 function draw(){x.setTransform(SC,0,0,SC,0,0);x.clearRect(0,0,W,H);if(!G)return;
+requestAnimationFrame(soundHint);
 if(e>G.winTime+2){result();return}
 const E=ev(),intro=e<0,main=intro?(e<-2?1:e<-1?2:0):E?1:0;view(main,0,0,W,H);
 if(!intro&&!E&&e<G.winTime){view(1,W-188,8,180,110);view(2,W-188,124,180,110)}
@@ -81,8 +102,8 @@ G.log.filter(m=>e>=m.t&&e<m.t+2).slice(-3).forEach((m,j)=>{x.fillStyle=m.big?'#5
 let banner=intro?String(Math.ceil(-e)):e>=G.winTime?'골인!':'';
 if(E)banner=E.warn?'경고! '+(E.kind=='tornado'?'회오리':'충격파'):(E.kind=='tornado'?'자리가 섞여요':'뒤로 밀려요');
 if(banner){x.fillStyle=E&&E.warn?'#A32D2D':'rgba(0,0,0,.8)';x.fillRect(W/2-130,30,260,52);txt(banner,W/2,66,28)}}
-function frame(){if(G)e=(performance.now()-t0)/1000-3;draw();requestAnimationFrame(frame)}
-function poll(){fetch('/racedata?have='+id,{cache:'no-store'}).then(r=>r.json()).then(d=>{if(d.id===id)return;id=d.id;G=d.race;if(G){L=G.length;t0=performance.now()-d.elapsed*1000}}).catch(()=>{}).then(()=>setTimeout(poll,700))}
+function frame(){if(G)e=(performance.now()-t0)/1000-3;sounds();draw();requestAnimationFrame(frame)}
+function poll(){fetch('/racedata?have='+id,{cache:'no-store'}).then(r=>r.json()).then(d=>{if(d.id===id)return;id=d.id;G=d.race;prev=null;if(G){L=G.length;t0=performance.now()-d.elapsed*1000;prev=d.elapsed<1.5?-3.01:null;audio()}}).catch(()=>{}).then(()=>setTimeout(poll,700))}
 poll();frame();
 </script></body></html>
 """
