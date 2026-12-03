@@ -14,7 +14,7 @@ from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDialog, QHBoxLayout, QLabel, QLineEdit, QListWidget, QPushButton, QSpinBox, QVBoxLayout,
 )
 
-from race_draw import N_LANES, N_MAX_FINALISTS, N_MAX_LANES, Participants, SimulateRace
+from race_draw import N_LANES, N_MAX_LANES, Participants, SimulateBetting
 
 LIST_EVENT_CHOICES = [("중간 이벤트: 확률대로", None), ("시험용: 회오리 강제", "tornado"), ("시험용: 충격파 강제", "shock")]
 
@@ -45,16 +45,13 @@ class RaceWindow(QDialog):
         self.chkWinners.setChecked(True)
         objLayout.addWidget(self.chkStaff)
         objLayout.addWidget(self.chkWinners)
-        objLayout.addWidget(QLabel("채팅 입력: 키워드  또는  키워드 번호(1~12)  예) !참가 3"))
+        objLayout.addWidget(QLabel("채팅 입력: !참가 3 → 3번 말에 걸기 (번호가 없으면 무작위 말)"))
         objRowCount = QHBoxLayout()
-        self.spinLanes, self.spinFinal = QSpinBox(), QSpinBox()
+        self.spinLanes = QSpinBox()
         self.spinLanes.setRange(2, N_MAX_LANES)
         self.spinLanes.setValue(N_LANES)
-        self.spinFinal.setRange(1, N_MAX_FINALISTS)
-        self.spinFinal.setValue(3)
-        for strText, spin in (("달리는 인원", self.spinLanes), ("결승 진출 인원", self.spinFinal)):
-            objRowCount.addWidget(QLabel(strText))
-            objRowCount.addWidget(spin)
+        objRowCount.addWidget(QLabel("말 수 (번호 1부터)"))
+        objRowCount.addWidget(self.spinLanes)
         objLayout.addLayout(objRowCount)
         self.lblCount = QLabel("참여자 0명")
         objLayout.addWidget(self.lblCount)
@@ -152,11 +149,10 @@ class RaceWindow(QDialog):
             return
         if self.bRecruiting:
             self.OnRecruitClicked()
-        dictRace = SimulateRace(dictNames, strForceEvent=self.cmbEvent.currentData(), dictNumbers=self.objPeople.dictNumbers,
-                                nLanes=self.spinLanes.value(), nFinalists=self.spinFinal.value())
-        del dictRace["winnerId"]
+        dictRace = SimulateBetting(dictNames, self.objPeople.dictNumbers, self.spinLanes.value(),
+                                   strForceEvent=self.cmbEvent.currentData())
         nChampion, strChampionId = dictRace.pop("champion"), dictRace.pop("championId")
-        self.dictRace = (nChampion, strChampionId, dictNames[strChampionId], len(dictRace["finalists"]))
+        self.dictRace = (nChampion, strChampionId, dictNames[strChampionId], len(dictRace["backers"]))
         self.nRun += 1
         nRun = self.nRun
         self.objOverlay.SetRace(dictRace)

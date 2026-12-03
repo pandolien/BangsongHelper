@@ -227,3 +227,35 @@ def SimulateRace(dictNames: Dict[str, str], objRandom: Optional[random.Random] =
         "runners": [{"name": r["name"], "number": n, "finish": r["finish"], "frames": r["frames"],
                      "items": r["items"]} for n, r in zip(listNumbers, listRunners)],
     }
+
+
+def SimulateBetting(dictNames: Dict[str, str], dictNumbers: Optional[Dict[str, int]] = None, nHorses: int = N_LANES,
+                    objRandom: Optional[random.Random] = None, strForceEvent: Optional[str] = None) -> dict:
+    """시청자는 말(번호)에 걸고, 1등 말에 건 사람들 가운데 한 명을 룰렛으로 뽑아요.
+    번호를 안 골랐거나 없는 번호면 무작위 말에 걸려요. 1등 말에 건 사람이 없으면 그다음 순위의 말이에요.
+    """
+    if len(dictNames) < 2:
+        raise ValueError("참여자가 2명 이상이어야 해요")
+    objRandom = objRandom or random.SystemRandom()
+    nHorses = max(2, min(N_MAX_LANES, nHorses))
+
+    def Pick(listValues):   # 가우시안 값이 가장 작은 것 → 모두 같은 확률
+        return min(((objRandom.gauss(0.0, 1.0), v) for v in listValues), key=lambda t: t[0])[1]
+
+    dictBets: Dict[int, List[str]] = {n: [] for n in range(1, nHorses + 1)}
+    for strId in dictNames:
+        nNumber = (dictNumbers or {}).get(strId, 0)
+        dictBets[nNumber if nNumber in dictBets else Pick(list(dictBets))].append(strId)
+    dictRace = SimulateRace({str(n): f"{n}번 말" for n in dictBets}, objRandom, strForceEvent,
+                            dictNumbers={str(n): n for n in dictBets}, nLanes=nHorses)
+    for dictRunner in dictRace["runners"]:
+        dictRunner["bets"] = len(dictBets[dictRunner["number"]])
+    nWin = next(i for i in dictRace["rank"] if dictRace["runners"][i]["bets"])
+    listBackers = dictBets[dictRace["runners"][nWin]["number"]]
+    nChampion = Pick(range(len(listBackers)))
+    del dictRace["winnerId"]
+    dictRace.update({
+        "total": len(dictNames), "finalists": [nWin], "finalTime": dictRace["runners"][nWin]["finish"],
+        "backers": [dictNames[s] for s in listBackers], "champion": nChampion, "championId": listBackers[nChampion],
+    })
+    return dictRace

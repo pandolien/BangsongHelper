@@ -1,7 +1,7 @@
 import random
 import unittest
 
-from race_draw import Participants, SimulateRace
+from race_draw import Participants, SimulateBetting, SimulateRace
 
 
 class RaceDrawTest(unittest.TestCase):
@@ -34,6 +34,18 @@ class RaceDrawTest(unittest.TestCase):
             self.assertIn(dictRace["runners"][4]["name"], ("n1", "n2"))
             self.assertEqual(len(dictRace["finalists"]), 3)
             self.assertIn(dictRace["champion"], dictRace["finalists"])
+
+    def test_betting(self):
+        dictNames = {str(i): f"n{i}" for i in range(30)}
+        dictNumbers = {str(i): i % 3 + 1 for i in range(30)}
+        for nSeed in range(60):
+            dictRace = SimulateBetting(dictNames, dictNumbers, 6, random.Random(nSeed))
+            nNumber = dictRace["runners"][dictRace["finalists"][0]]["number"]
+            self.assertIn(nNumber, (1, 2, 3))
+            self.assertEqual(len(dictRace["backers"]), 10)
+            self.assertEqual(dictNumbers[dictRace["championId"]], nNumber)
+            self.assertEqual(dictRace["backers"][dictRace["champion"]], dictNames[dictRace["championId"]])
+            self.assertEqual(sum(r["bets"] for r in dictRace["runners"]), 30)
 
     def test_needs_two(self):
         with self.assertRaises(ValueError):
