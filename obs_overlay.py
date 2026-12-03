@@ -439,6 +439,8 @@ class OverlayServer:
         self.nRaceId = 0             # 뽑기 경주 번호 (새 경주마다 올라가요)
         self.dictRace: Optional[dict] = None
         self.fRaceStartAt = 0.0
+        self.nChampion = -1
+        self.fSpinAt = 0.0
 
     @property
     def bIsRunning(self) -> bool:
@@ -450,6 +452,14 @@ class OverlayServer:
             self.nRaceId = max(self.nRaceId + 1, int(time.time()))
             self.dictRace = dictRace
             self.fRaceStartAt = time.monotonic()
+            self.nChampion = -1
+            self.fSpinAt = 0.0
+
+    def StartSpin(self, nChampion: int) -> None:
+        """룰렛 시작. 최종 우승 칸은 이때 처음 화면에 알려줘요."""
+        with self.objLock:
+            self.nChampion = nChampion
+            self.fSpinAt = time.monotonic()
 
     def RaceUrl(self) -> str:
         return f"http://{STR_HOST}:{self.nPort}/race" if self.bIsRunning else ""
@@ -457,9 +467,12 @@ class OverlayServer:
     def GetRace(self, strHave: str = "") -> dict:
         """화면이 이미 가진 번호면 번호만, 아니면 경주 전체. 중간에 새로고침해도 같은 경주를 이어서 보여줘요."""
         with self.objLock:
-            if strHave == str(self.nRaceId):
-                return {"id": self.nRaceId}
-            return {"id": self.nRaceId, "race": self.dictRace, "elapsed": time.monotonic() - self.fRaceStartAt}
+            dictOut: Dict = {"id": self.nRaceId}
+            if strHave != str(self.nRaceId):
+                dictOut.update({"race": self.dictRace, "elapsed": time.monotonic() - self.fRaceStartAt})
+            if self.nChampion >= 0:
+                dictOut["spin"] = {"champion": self.nChampion, "elapsed": time.monotonic() - self.fSpinAt}
+            return dictOut
 
     def Url(self) -> str:
         """방송 화면용(OBS 브라우저 소스) 주소. 보기 전용이에요."""

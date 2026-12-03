@@ -11,10 +11,10 @@ import socketio  # noqa: F401  (순서 맞추기용)
 from PySide6.QtCore import QTimer, QUrl
 from PySide6.QtGui import QDesktopServices, QGuiApplication
 from PySide6.QtWidgets import (
-    QCheckBox, QComboBox, QDialog, QHBoxLayout, QLabel, QLineEdit, QListWidget, QPushButton, QVBoxLayout,
+    QCheckBox, QComboBox, QDialog, QHBoxLayout, QLabel, QLineEdit, QListWidget, QPushButton, QSpinBox, QVBoxLayout,
 )
 
-from race_draw import Participants, SimulateRace
+from race_draw import N_LANES, N_MAX_FINALISTS, N_MAX_LANES, Participants, SimulateRace
 
 LIST_EVENT_CHOICES = [("중간 이벤트: 확률대로", None), ("시험용: 회오리 강제", "tornado"), ("시험용: 충격파 강제", "shock")]
 
@@ -33,7 +33,7 @@ class RaceWindow(QDialog):
         objLayout = QVBoxLayout(self)
         objRow = QHBoxLayout()
         objRow.addWidget(QLabel("참여 키워드"))
-        self.editKeyword = QLineEdit("!참여")
+        self.editKeyword = QLineEdit("!참가")
         objRow.addWidget(self.editKeyword, 1)
         self.btnRecruit = QPushButton("모집 시작")
         self.btnRecruit.clicked.connect(self.OnRecruitClicked)
@@ -45,6 +45,17 @@ class RaceWindow(QDialog):
         self.chkWinners.setChecked(True)
         objLayout.addWidget(self.chkStaff)
         objLayout.addWidget(self.chkWinners)
+        objLayout.addWidget(QLabel("채팅 입력: 키워드  또는  키워드 번호(1~12)  예) !참가 3"))
+        objRowCount = QHBoxLayout()
+        self.spinLanes, self.spinFinal = QSpinBox(), QSpinBox()
+        self.spinLanes.setRange(2, N_MAX_LANES)
+        self.spinLanes.setValue(N_LANES)
+        self.spinFinal.setRange(1, N_MAX_FINALISTS)
+        self.spinFinal.setValue(3)
+        for strText, spin in (("달리는 인원", self.spinLanes), ("결승 진출 인원", self.spinFinal)):
+            objRowCount.addWidget(QLabel(strText))
+            objRowCount.addWidget(spin)
+        objLayout.addLayout(objRowCount)
         self.lblCount = QLabel("참여자 0명")
         objLayout.addWidget(self.lblCount)
         self.listPeople = QListWidget()
@@ -62,9 +73,15 @@ class RaceWindow(QDialog):
         self.btnStart = QPushButton("경주 시작")
         self.btnStart.clicked.connect(self.OnStartClicked)
         objLayout.addWidget(self.btnStart)
+        self.btnSpin = QPushButton("룰렛 돌리기")
+        self.btnSpin.setEnabled(False)
+        self.btnSpin.clicked.connect(self.OnSpinClicked)
+        objLayout.addWidget(self.btnSpin)
+        self.dictRace = None
+        self.nRun = 0
         objRow3 = QHBoxLayout()
         for strText, fnClicked in (("OBS 주소 복사", self.OnCopyClicked), ("브라우저로 보기", self.OnBrowserClicked),
-                                   ("화면 지우기", lambda: self.objOverlay.SetRace(None))):
+                                   ("화면 지우기", self.OnHideClicked)):
             btn = QPushButton(strText)
             btn.clicked.connect(fnClicked)
             objRow3.addWidget(btn)
@@ -89,23 +106,23 @@ class RaceWindow(QDialog):
         if self.objPeople.Offer(self.editKeyword.text().strip(), objMessage.strContent, objMessage.strSenderChannelId,
                                 objMessage.strNickname, objMessage.strUserRole, self.chkStaff.isChecked(),
                                 self.setWinners if self.chkWinners.isChecked() else ()):
-            self._Added(objMessage.strNickname)
+            self._Refresh()
 
-    def _Added(self, strName: str) -> None:
-        self.listPeople.addItem(strName)
+    def _Refresh(self) -> None:
+        self.listPeople.clear()
+        for strId, strName in self.objPeople.dictNames.items():
+            nNumber = self.objPeople.dictNumbers.get(strId)
+            self.listPeople.addItem(f"{strName}  ({nNumber}번)" if nNumber else strName)
         self.lblCount.setText(f"참여자 {len(self.objPeople.dictNames)}명")
 
     def OnAddTestClicked(self) -> None:
-        for strName in ("철수", "영희", "민수", "지우", "하늘", "도윤", "서연", "준호"):
-            strId = "test:" + strName
-            if strId not in self.objPeople.dictNames:
-                self.objPeople.dictNames[strId] = strName
-                self._Added(strName)
+        for strName in ("철수", "영희", "민수", "지우", "하늘", "도윤", "서연", "준호", "수빈", "예린", "현우", "지민", "태오", "나은"):
+            self.objPeople.dictNames.setdefault("test:" + strName, strName)
+        self._Refresh()
 
     def OnClearClicked(self) -> None:
         self.objPeople = Participants()
-        self.listPeople.clear()
-        self.lblCount.setText("참여자 0명")
+        self._Refresh()
 
     def _EnsureUrl(self) -> str:
         self.fnEnsureOverlay()
@@ -135,19 +152,51 @@ class RaceWindow(QDialog):
             return
         if self.bRecruiting:
             self.OnRecruitClicked()
-        dictRace = SimulateRace(dictNames, strForceEvent=self.cmbEvent.currentData())
-        strWinnerId = dictRace.pop("winnerId")
+        dictRace = SimulateRace(dictNames, strForceEvent=self.cmbEvent.currentData(), dictNumbers=self.objPeople.dictNumbers,
+                                nLanes=self.spinLanes.value(), nFinalists=self.spinFinal.value())
+        del dictRace["winnerId"]
+        nChampion, strChampionId = dictRace.pop("champion"), dictRace.pop("championId")
+        self.dictRace = (nChampion, strChampionId, dictNames[strChampionId], len(dictRace["finalists"]))
+        self.nRun += 1
+        nRun = self.nRun
         self.objOverlay.SetRace(dictRace)
         self.btnStart.setEnabled(False)
+        self.btnSpin.setEnabled(False)
         self.lblResult.setText("경주 중이에요…")
-        QTimer.singleShot(int((dictRace["winTime"] + 5) * 1000), lambda: self._Finish(strWinnerId, dictNames[strWinnerId]))
+        QTimer.singleShot(int((dictRace["finalTime"] + 5.5) * 1000), lambda: self._RaceDone(nRun))
 
-    def _Finish(self, strWinnerId: str, strName: str) -> None:
+    def _RaceDone(self, nRun: int) -> None:
+        if nRun != self.nRun:
+            return
+        if self.dictRace[3] < 2:
+            self._Finish(nRun)
+        else:
+            self.btnSpin.setEnabled(True)
+            self.lblResult.setText("[룰렛 돌리기] 를 눌러 주세요.")
+
+    def OnSpinClicked(self) -> None:
+        self.btnSpin.setEnabled(False)
+        self.objOverlay.StartSpin(self.dictRace[0])
+        self.lblResult.setText("룰렛이 도는 중이에요…")
+        nRun = self.nRun
+        QTimer.singleShot(7000, lambda: self._Finish(nRun))
+
+    def OnHideClicked(self) -> None:
+        self.nRun += 1
+        self.objOverlay.SetRace(None)
+        self.btnStart.setEnabled(True)
+        self.btnSpin.setEnabled(False)
+        self.lblResult.setText("")
+
+    def _Finish(self, nRun: int) -> None:
+        if nRun != self.nRun:
+            return
+        _, strWinnerId, strName, _ = self.dictRace
         if not strWinnerId.startswith("test:"):
             self.setWinners.add(strWinnerId)
         self.btnStart.setEnabled(True)
         self.btnStart.setText("다시 뽑기")
-        self.lblResult.setText(f"우승: {strName} 님")
+        self.lblResult.setText(f"최종 우승: {strName} 님")
         self.fnLog(f"[뽑기] 우승: {strName}")
 
     def hideEvent(self, objEvent) -> None:  # noqa: N802 (Qt 가 정한 이름)

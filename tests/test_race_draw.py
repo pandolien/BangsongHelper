@@ -9,6 +9,10 @@ class RaceDrawTest(unittest.TestCase):
         objPeople = Participants()
         self.assertTrue(objPeople.Offer("!참여", " !참여 ", "a", "A"))
         self.assertFalse(objPeople.Offer("!참여", "!참여", "a", "A"))
+        self.assertTrue(objPeople.Offer("!참여", "!참여 3", "a", "A"))
+        self.assertEqual(objPeople.dictNumbers["a"], 3)
+        for strBad in ("!참여 0", "!참여 13", "!참여 x", "!참여 3 4", "!참여 ³"):
+            self.assertFalse(objPeople.Offer("!참여", strBad, "z", "Z"), strBad)
         self.assertFalse(objPeople.Offer("!참여", "!참여", "b", "B", "streamer"))
         self.assertFalse(objPeople.Offer("!참여", "안녕", "c", "C"))
         self.assertFalse(objPeople.Offer("!참여", "!참여", "d", "D", setExclude={"d"}))
@@ -20,6 +24,16 @@ class RaceDrawTest(unittest.TestCase):
             self.assertTrue(all(r["finish"] > 0 for r in dictRace["runners"]))
             self.assertLess(dictRace["winTime"], 90)
             self.assertLessEqual(len(dictRace["runners"]), 6)
+
+    def test_numbers_and_finalists(self):
+        dictNames = {str(i): f"n{i}" for i in range(20)}
+        for nSeed in range(60):
+            dictRace = SimulateRace(dictNames, random.Random(nSeed), dictNumbers={"1": 5, "2": 5}, nLanes=12, nFinalists=3)
+            listNumbers = [r["number"] for r in dictRace["runners"]]
+            self.assertEqual(listNumbers, list(range(1, 13)))
+            self.assertIn(dictRace["runners"][4]["name"], ("n1", "n2"))
+            self.assertEqual(len(dictRace["finalists"]), 3)
+            self.assertIn(dictRace["champion"], dictRace["finalists"])
 
     def test_needs_two(self):
         with self.assertRaises(ValueError):

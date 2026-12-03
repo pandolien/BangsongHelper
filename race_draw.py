@@ -10,7 +10,7 @@ from typing import Dict, List, Optional
 
 F_LENGTH, F_SPEED, F_DT = 300.0, 10.0, 0.05
 LIST_ITEM_AT = [30, 65, 100, 135, 170, 205, 240, 270]
-N_LANES = 6
+N_LANES, N_MAX_LANES, N_MAX_FINALISTS = 6, 12, 5   # 달리는 인원(기본·최대), 결승 진출 인원 최대
 F_WARN, F_EVENT = 1.5, 2.5       # 중간 이벤트: 경고 시간, 효과 시간(초)
 
 # 종류: (속도 배수, 지속 시간)
@@ -45,20 +45,35 @@ class Participants:
 
     def __init__(self):
         self.dictNames: Dict[str, str] = {}
+        self.dictNumbers: Dict[str, int] = {}   # 채널 ID → 고른 캐릭터 번호 (1~12)
 
     def Offer(self, strKeyword: str, strContent: str, strChannelId: str, strNickname: str,
               strRole: str = "common_user", bExcludeStaff: bool = True, setExclude=()) -> bool:
-        if not strKeyword or (strContent or "").strip() != strKeyword or not strChannelId:
+        """'키워드' 또는 '키워드 번호'. 명단이 바뀌면 True. 번호는 마지막에 입력한 것으로 바뀌어요."""
+        listWords = (strContent or "").split()
+        if not strKeyword or not strChannelId or not listWords or len(listWords) > 2 or listWords[0] != strKeyword:
             return False
+        nNumber = 0
+        if len(listWords) == 2:
+            if not (listWords[1].isascii() and listWords[1].isdigit() and 1 <= int(listWords[1][:3]) <= N_MAX_LANES
+                    and len(listWords[1]) <= 2):
+                return False
+            nNumber = int(listWords[1])
         if bExcludeStaff and strRole != "common_user":
             return False
-        if strChannelId in self.dictNames or strChannelId in setExclude:
+        if strChannelId in setExclude:
             return False
+        if strChannelId in self.dictNames:
+            if not nNumber or self.dictNumbers.get(strChannelId) == nNumber:
+                return False
         self.dictNames[strChannelId] = strNickname
+        if nNumber:
+            self.dictNumbers[strChannelId] = nNumber
         return True
 
 
-def SimulateRace(dictNames: Dict[str, str], objRandom: Optional[random.Random] = None, strForceEvent: Optional[str] = None) -> dict:
+def SimulateRace(dictNames: Dict[str, str], objRandom: Optional[random.Random] = None, strForceEvent: Optional[str] = None,
+                 dictNumbers: Optional[Dict[str, int]] = None, nLanes: int = N_LANES, nFinalists: int = 1) -> dict:
     """참여자(채널 ID → 닉네임) 2명 이상으로 경주를 끝까지 계산해요."""
     if len(dictNames) < 2:
         raise ValueError("참여자가 2명 이상이어야 해요")
@@ -70,7 +85,20 @@ def SimulateRace(dictNames: Dict[str, str], objRandom: Optional[random.Random] =
     def Shuffled(listValues):
         return [v for _, v in sorted(((G(), v) for v in listValues), key=lambda t: t[0])]
 
-    listIds = Shuffled(list(dictNames))[:N_LANES]
+    # 번호 배정: 같은 번호를 고른 사람 중 한 명 → 남은 번호는 나머지 사람에게 무작위로.
+    nRunners = min(max(2, min(N_MAX_LANES, nLanes)), len(dictNames))
+    nLaneCount = max(2, min(N_MAX_LANES, nLanes))
+    dictSlots: Dict[int, str] = {}
+    for strId in Shuffled(list(dictNames)):
+        nNumber = (dictNumbers or {}).get(strId, 0)
+        if 1 <= nNumber <= nLaneCount and nNumber not in dictSlots and len(dictSlots) < nRunners:
+            dictSlots[nNumber] = strId
+    listRest = Shuffled([s for s in dictNames if s not in dictSlots.values()])
+    for nNumber in Shuffled([n for n in range(1, nLaneCount + 1) if n not in dictSlots]):
+        if len(dictSlots) < nRunners:
+            dictSlots[nNumber] = listRest.pop()
+    listNumbers = sorted(dictSlots)
+    listIds = [dictSlots[n] for n in listNumbers]
     listRunners = [{"id": s, "name": dictNames[s], "z": 0.0, "kind": None, "mult": 1.0, "until": 0.0,
                     "shield": False, "next": 0, "finish": 0.0, "frames": [],
                     "items": [{"z": z, "kind": ItemKind(G()), "t": 999.0} for z in LIST_ITEM_AT]} for s in listIds]
@@ -187,10 +215,15 @@ def SimulateRace(dictNames: Dict[str, str], objRandom: Optional[random.Random] =
     for _ in range(30):
         Record()
     listRank = sorted(listRunners, key=lambda r: r["finish"] or 999)
+    listFinal = [listRunners.index(r) for r in listRank[:max(1, min(N_MAX_FINALISTS, nFinalists, len(listRank)))]]
+    nChampion = Shuffled(listFinal)[0]   # 룰렛은 진출자 모두 같은 확률
     return {
+        "finalists": listFinal, "finalTime": listRunners[listFinal[-1]]["finish"],
+        "champion": nChampion, "championId": listRunners[nChampion]["id"],
+        "lanes": nLaneCount,
         "length": F_LENGTH, "frameSec": F_DT * 2, "total": len(dictNames), "log": listLog, "event": dictEvent,
         "names": DICT_ITEM_NAMES, "winTime": listRank[0]["finish"], "winnerId": listRank[0]["id"],
         "rank": [listRunners.index(r) for r in listRank],
-        "runners": [{"name": r["name"], "finish": r["finish"], "frames": r["frames"],
-                     "items": r["items"]} for r in listRunners],
+        "runners": [{"name": r["name"], "number": n, "finish": r["finish"], "frames": r["frames"],
+                     "items": r["items"]} for n, r in zip(listNumbers, listRunners)],
     }
