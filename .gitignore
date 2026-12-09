@@ -27,3 +27,4 @@ data/discord_games.json
 no_update.txt
 data/moderation_history.json
 data/moderation_history.json.tmp
+.update_version
