@@ -10,6 +10,8 @@
 #    - Remembers the installed version in .update_version, so it downloads
 #      only when something changed.
 #    - Any failure only skips the update: the program still starts as before.
+#    - Written to also run on old Windows PowerShell (2.0 / 3.0 / 4.0):
+#      no Invoke-WebRequest, no Expand-Archive, no ConvertFrom-Json needed.
 #  NOTE: keep this file ASCII only (Windows PowerShell 5.1 reads it as ANSI).
 # ==========================================================================
 
@@ -18,16 +20,48 @@ $ProgressPreference = 'SilentlyContinue'   # the progress bar makes downloads ve
 
 $Repo = 'pandolien/BangsongHelper'
 $Branch = 'main'
-$Root = $PSScriptRoot
+$Root = Split-Path -Parent $MyInvocation.MyCommand.Path   # $PSScriptRoot does not exist on PowerShell 2.0
 $Marker = Join-Path $Root '.update_version'
-$Headers = @{ 'User-Agent' = 'BangsongHelper-updater' }
 
 function Say([string]$Text) { Write-Host "[update] $Text" }
 
 # Older Windows PowerShell does not turn TLS 1.2 on by itself, and GitHub needs it.
+# 3072 = Tls12, written as a number because old .NET does not know the name.
 try {
-    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-} catch { }
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]3072
+} catch {
+    try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]3072 } catch { }
+}
+
+function New-Client {
+    $Client = New-Object Net.WebClient
+    $Client.Headers.Add('User-Agent', 'BangsongHelper-updater')
+    $Client.Encoding = [Text.Encoding]::UTF8
+    return $Client
+}
+
+# Unzip: Expand-Archive (PowerShell 5+) or the Windows Explorer zip support (older Windows).
+function Expand-Zip([string]$ZipFile, [string]$Dest) {
+    New-Item -ItemType Directory -Path $Dest -Force | Out-Null
+    if (Get-Command Expand-Archive -ErrorAction SilentlyContinue) {
+        Expand-Archive -LiteralPath $ZipFile -DestinationPath $Dest -Force
+        return
+    }
+    $Shell = New-Object -ComObject Shell.Application
+    $Zip = $Shell.NameSpace($ZipFile)
+    $Target = $Shell.NameSpace($Dest)
+    if (-not $Zip -or -not $Target) { throw 'Windows could not open the zip file.' }
+    # 4 = no progress window, 16 = yes to all, 512 = no new-folder prompt, 1024 = no error UI
+    $Target.CopyHere($Zip.Items(), 1556)
+    # CopyHere runs in the background: wait until the files stop growing (up to 3 minutes)
+    $Last = -1
+    for ($i = 0; $i -lt 180; $i++) {
+        Start-Sleep -Seconds 1
+        $Count = @(Get-ChildItem -LiteralPath $Dest -Recurse -Force -ErrorAction SilentlyContinue).Count
+        if ($Count -gt 0 -and $Count -eq $Last) { return }
+        $Last = $Count
+    }
+}
 
 # Files the download must never replace once they exist here (your settings).
 $KeepIfExists = @('data\init.json', 'no_update.txt', '.update_version')
@@ -36,9 +70,12 @@ $TempDir = Join-Path ([IO.Path]::GetTempPath()) ("BangsongHelper_update_" + [Gui
 
 try {
     # 1) What is the newest version?
+    $NewSha = ''
     try {
-        $Info = Invoke-RestMethod -UseBasicParsing -TimeoutSec 20 -Headers $Headers -Uri "https://api.github.com/repos/$Repo/branches/$Branch"
-        $NewSha = [string]$Info.commit.sha
+        $Json = (New-Client).DownloadString("https://api.github.com/repos/$Repo/branches/$Branch")
+        # The first "sha" in the answer is the newest commit of the branch
+        $Found = [regex]::Match($Json, '"sha"\s*:\s*"([0-9a-f]{40})"')
+        if ($Found.Success) { $NewSha = $Found.Groups[1].Value }
     } catch {
         Say "Could not reach GitHub - skipping the update. ($($_.Exception.Message))"
         exit 1
@@ -62,9 +99,9 @@ try {
     Say "Downloading the newest version ($NewShort) without git..."
     New-Item -ItemType Directory -Path $TempDir -Force | Out-Null
     $ZipPath = Join-Path $TempDir 'update.zip'
-    Invoke-WebRequest -UseBasicParsing -TimeoutSec 120 -Headers $Headers -Uri "https://github.com/$Repo/archive/$NewSha.zip" -OutFile $ZipPath
+    (New-Client).DownloadFile("https://github.com/$Repo/archive/$NewSha.zip", $ZipPath)
     $Unpacked = Join-Path $TempDir 'files'
-    Expand-Archive -LiteralPath $ZipPath -DestinationPath $Unpacked -Force
+    Expand-Zip $ZipPath $Unpacked
     $Source = Get-ChildItem -LiteralPath $Unpacked -Directory | Select-Object -First 1
     if (-not $Source -or -not (Test-Path -LiteralPath (Join-Path $Source.FullName 'main.py'))) {
         Say 'The download looks broken - skipping the update.'
