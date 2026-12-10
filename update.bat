@@ -4,9 +4,11 @@ cd /d "%~dp0"
 
 rem ==========================================================================
 rem  BangsongHelper updater
-rem    - Downloads the newest program files with git, KEEPING your settings
+rem    - Downloads the newest program files, KEEPING your settings
 rem      (data\init.json, your game pairs in data\game_map.txt, records, Log folder).
-rem    - Needs a folder made with "git clone" (a zip download cannot update itself).
+rem    - Uses git when it is installed and this folder was made with "git clone".
+rem      Otherwise update_zip.ps1 downloads the newest zip from GitHub instead,
+rem      so git is NOT required.
 rem    - run.bat calls this automatically on every start:  update.bat /nopause /quiet
 rem      (create an empty file named no_update.txt next to run.bat to turn that off)
 rem  NOTE: keep this file ASCII only. Korean text breaks cmd.exe parsing.
@@ -28,14 +30,8 @@ if not defined QUIET (
 )
 
 where git >nul 2>nul
-if errorlevel 1 (
-    echo [update] git is not installed - skipping the update.
-    goto :End
-)
-if not exist ".git" (
-    echo [update] This folder was not made with "git clone" - skipping the update.
-    goto :End
-)
+if errorlevel 1 goto :ZipUpdate
+if not exist ".git" goto :ZipUpdate
 
 for /f %%H in ('git rev-parse --short HEAD 2^>nul') do set "OLD_HEAD=%%H"
 
@@ -48,8 +44,22 @@ git checkout -- data/init.json >nul 2>nul
 git checkout -- data/game_map.txt >nul 2>nul
 
 rem 3) Download (gives up if the network stalls)
+rem    .update_version means update_zip.ps1 updated the files while git was missing.
+rem    The files then match a newer version than git knows, so line git up with it once.
+if exist ".update_version" goto :GitResync
 git -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=20 pull --ff-only
 set "RESULT=%errorlevel%"
+goto :Restore
+
+:GitResync
+git -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=20 fetch origin main
+set "RESULT=%errorlevel%"
+if not "%RESULT%"=="0" goto :Restore
+git reset --hard FETCH_HEAD >nul
+set "RESULT=%errorlevel%"
+if "%RESULT%"=="0" del ".update_version" >nul 2>nul
+
+:Restore
 
 rem 4) Always put YOUR settings back (even when the update failed)
 if exist "data\init.backup.json" copy /y "data\init.backup.json" "data\init.json" >nul
@@ -80,3 +90,19 @@ if not defined NOPAUSE (
     pause
 )
 exit /b %RESULT%
+
+
+rem --------------------------------------------------------------------------
+rem  No git (or a zip download): update_zip.ps1 downloads the newest zip from
+rem  GitHub and copies it over this folder, keeping your settings.
+rem  It may replace this very file, so the rest is one block that cmd.exe
+rem  reads all at once. Do not put round brackets inside the block.
+rem --------------------------------------------------------------------------
+:ZipUpdate
+(
+    powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0update_zip.ps1"
+    call set "RESULT=%%errorlevel%%"
+    if not defined NOPAUSE echo.
+    if not defined NOPAUSE pause
+    call exit /b %%RESULT%%
+)
