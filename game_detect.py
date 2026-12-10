@@ -57,6 +57,41 @@ SET_IGNORED_PICK_EXES = {
 }
 
 
+# 런처(게임을 켜 주는 프로그램): 게임과 같이 떠 있어도 게임으로 보지 않아요. (항상 무시)
+# 예) 롤은 클라이언트(LeagueClientUx.exe)와 실제 게임(League of Legends.exe)이 같이 떠 있어서 둘 다 잡혔어요.
+# 사용자가 더 넣고 싶은 프로그램은 [설정] → 무시할 런처 목록... 에서 넣어요. (init.json 의 app.ignored_launchers)
+SET_LAUNCHER_EXES = {
+    # 라이엇 (리그 오브 레전드 · 발로란트)
+    "leagueclient.exe", "leagueclientux.exe", "leagueclientuxrender.exe",
+    "riotclientservices.exe", "riotclientux.exe", "riotclientuxrender.exe",
+    # 스팀 · 에픽 · EA · 유비소프트 · GOG · 블리자드
+    "steam.exe", "steamwebhelper.exe", "steamservice.exe",
+    "epicgameslauncher.exe", "epicwebhelper.exe",
+    "eadesktop.exe", "origin.exe", "upc.exe", "ubisoftconnect.exe", "galaxyclient.exe",
+    "battle.net.exe", "agent.exe",
+    # 국내 · 기타 런처
+    "nexonplug.exe", "stove.exe", "hoyoplay.exe", "launcher.exe",
+}
+SET_USER_LAUNCHER_EXES: Set[str] = set()   # 사용자가 더 넣은 런처 (SetUserLaunchers 로 채워요)
+
+
+def SetUserLaunchers(listExes) -> None:
+    """사용자가 더 넣은 런처 목록을 바꿔요. (프로그램 이름, 대소문자 상관없음)"""
+    SET_USER_LAUNCHER_EXES.clear()
+    for strExe in listExes or []:
+        strExe = os.path.basename(str(strExe).strip().strip('"')).lower()
+        if strExe.startswith(STR_EXE_KEY_PREFIX):
+            strExe = strExe[len(STR_EXE_KEY_PREFIX):]
+        if strExe:
+            SET_USER_LAUNCHER_EXES.add(strExe if strExe.endswith(".exe") else strExe + ".exe")
+
+
+def IsLauncherExe(strExe: str) -> bool:
+    """런처면 True. (게임 감지에서 항상 빼요)"""
+    strExe = os.path.basename((strExe or "").strip()).lower()
+    return strExe in SET_LAUNCHER_EXES or strExe in SET_USER_LAUNCHER_EXES
+
+
 # 스팀이 '플레이 중' 으로 보여주지만 게임이 아닌 프로그램들 (스팀 appid)
 # 이걸 켜 둔 것만으로 카테고리가 바뀌면 안 돼요. (예: 스팀으로 OBS 를 켜면 'OBS Studio 플레이 중' 으로 떠요)
 DICT_NON_GAME_STEAM_APPS = {
@@ -227,7 +262,7 @@ def ListWindowedPrograms() -> List[Tuple[str, str]]:
         nPid = wintypes.DWORD()
         objUser32.GetWindowThreadProcessId(hWnd, ctypes.byref(nPid))
         strExe = dictTable.get(nPid.value, "")
-        if not strExe or nPid.value == nMyPid or strExe.lower() in SET_IGNORED_PICK_EXES:
+        if not strExe or nPid.value == nMyPid or strExe.lower() in SET_IGNORED_PICK_EXES or IsLauncherExe(strExe):
             return True
         objBuffer = ctypes.create_unicode_buffer(nLength + 1)
         objUser32.GetWindowTextW(hWnd, objBuffer, nLength + 1)
@@ -368,7 +403,7 @@ def ClassifyProcess(strExe: str, strPath: str, strTitle: str, bUseDiscord: bool 
     게임 설치 폴더 밖의 프로그램은, 디스코드 목록에 '스팀 번호가 있는 게임' 으로 올라 있을 때만 게임으로 봐요.
     (일반 프로그램을 게임으로 잘못 보지 않게)
     """
-    if _IsNonGameExeName(strExe):
+    if _IsNonGameExeName(strExe) or IsLauncherExe(strExe):
         return None
     bGameFolder = IsGameFolderPath(strPath)
     objSteamApp = SteamAppFromExePath(strPath) if bGameFolder else None
@@ -443,39 +478,88 @@ def ListFolderGames(bUseDiscord: bool = True) -> List[Tuple[str, str]]:
 # ---------------------------------------------------------------------------
 
 def DetectProcessGame(setRunningExes: Set[str], listMappedKeys: List[str]) -> Optional[DetectedGame]:
-    """실행 중인 프로그램 중에서 게임을 찾아요.
+    """실행 중인 프로그램 중에서 게임을 찾아요. (가장 앞의 하나)
 
     1순위: 짝 목록에 적어둔 프로그램 (사용자가 직접 정한 것이니까)
     2순위: 잘 알려진 게임 목록에 있는 프로그램 (짝은 아직 없음 → 짝 만들기를 도와줘요)
     """
+    listGames = ListProcessGames(setRunningExes, listMappedKeys)
+    return listGames[0] if listGames else None
+
+
+def ListProcessGames(setRunningExes: Set[str], listMappedKeys: List[str]) -> List[DetectedGame]:
+    """실행 중인 프로그램 중 게임 전부 (짝 목록 → 잘 알려진 게임 순서). 런처는 빼요."""
+    listGames: List[DetectedGame] = []
+    setSeen: Set[str] = set()
     for strKey in listMappedKeys:
-        if IsExeKey(strKey) and KeyToDisplay(strKey) in setRunningExes:
-            strExe = KeyToDisplay(strKey)
-            return DetectedGame(strKey, DICT_KNOWN_GAMES.get(strExe, strExe), "process")
+        strExe = KeyToDisplay(strKey)
+        if IsExeKey(strKey) and strExe in setRunningExes and not IsLauncherExe(strExe) and strExe not in setSeen:
+            setSeen.add(strExe)
+            listGames.append(DetectedGame(strKey, DICT_KNOWN_GAMES.get(strExe, strExe), "process"))
     for strExe, strName in DICT_KNOWN_GAMES.items():
-        if strExe in setRunningExes:
-            return DetectedGame(ExeKey(strExe), strName, "process")
-    return None
+        if strExe in setRunningExes and strExe not in setSeen:
+            setSeen.add(strExe)
+            listGames.append(DetectedGame(ExeKey(strExe), strName, "process"))
+    return listGames
 
 
-def PickCurrentGame(objSteamStatus, setRunningExes: Set[str], listMappedKeys: List[str],
-                    listFolderGames: Optional[List[Tuple[str, str]]] = None) -> Optional[DetectedGame]:
-    """지금 하는 게임을 골라요. 순서:
+def ListCandidateGames(objSteamStatus, setRunningExes: Set[str], listMappedKeys: List[str],
+                       listFolderGames: Optional[List[Tuple[str, str]]] = None) -> List[DetectedGame]:
+    """지금 하는 게임 '후보' 전부를 믿을 수 있는 순서대로 돌려줘요. (런처는 항상 빼요)
     1) 스팀에서 게임 중 (Wallpaper Engine · OBS Studio 처럼 게임이 아닌 스팀 프로그램은 빼요)
     2) 짝 목록에 있는 프로그램 / 잘 알려진 게임 프로그램
     3) 게임 설치 폴더에서 실행 중인 프로그램 (에픽 · 넥슨 · 엑스박스 등 목록에 없는 게임도) — 이름은 창 제목
+    같은 게임이 여러 방법으로 잡히면 (예: 스팀 + 설치 폴더) 하나만 남겨요.
     """
+    listGames: List[DetectedGame] = []
     if objSteamStatus is not None and getattr(objSteamStatus, "bIsPlaying", False) and objSteamStatus.strGameId \
             and not IsNonGameSteamApp(objSteamStatus.strGameId):
-        return DetectedGame(objSteamStatus.strGameId, objSteamStatus.strGameName or objSteamStatus.strGameId, "steam")
-    objGame = DetectProcessGame(setRunningExes, listMappedKeys)
-    if objGame is not None:
-        return objGame
+        listGames.append(DetectedGame(objSteamStatus.strGameId, objSteamStatus.strGameName or objSteamStatus.strGameId,
+                                      "steam"))
+    listGames.extend(ListProcessGames(setRunningExes, listMappedKeys))
     for strExe, strName in listFolderGames or []:
+        if IsLauncherExe(strExe):
+            continue
         strSteamId = DICT_FOLDER_STEAM_IDS.get(strExe.lower())
         if strSteamId and not IsNonGameSteamApp(strSteamId):
-            return DetectedGame(strSteamId, strName, "steam")   # 스팀 게임으로 취급 (스팀 API 키 없이도 돼요)
-        if strSteamId:
-            continue  # 스팀 도구(Wallpaper Engine 등)는 게임이 아니에요.
-        return DetectedGame(ExeKey(strExe), strName, "folder")
-    return None
+            listGames.append(DetectedGame(strSteamId, strName, "steam"))   # 스팀 게임으로 취급 (스팀 API 키 없이도 돼요)
+        elif not strSteamId:
+            listGames.append(DetectedGame(ExeKey(strExe), strName, "folder"))
+        # 스팀 도구(Wallpaper Engine 등)는 게임이 아니에요.
+
+    # 같은 게임 하나로 합치기: 같은 열쇠, 또는 프로그램 열쇠인데 설치 폴더에서 알아낸 스팀 번호가 이미 있는 것
+    setIds = {objGame.strGameId for objGame in listGames}
+    listUnique: List[DetectedGame] = []
+    setSeen: Set[str] = set()
+    for objGame in listGames:
+        if objGame.strGameId in setSeen:
+            continue
+        if IsExeKey(objGame.strGameId):
+            strSteamId = DICT_FOLDER_STEAM_IDS.get(KeyToDisplay(objGame.strGameId))
+            if strSteamId and strSteamId in setIds:
+                continue
+        setSeen.add(objGame.strGameId)
+        listUnique.append(objGame)
+    return listUnique
+
+
+def CandidatesKey(listGames: List[DetectedGame]) -> str:
+    """후보 묶음의 이름표. 같은 게임들이 같이 잡히면 같은 이름표가 나와요. (고른 것 기억하기용)"""
+    return "|".join(sorted(objGame.strGameId for objGame in listGames))
+
+
+def PickCurrentGame(objSteamStatus, setRunningExes: Set[str], listMappedKeys: List[str],
+                    listFolderGames: Optional[List[Tuple[str, str]]] = None,
+                    dictPicks: Optional[Dict[str, str]] = None) -> Optional[DetectedGame]:
+    """지금 하는 게임을 골라요. (후보 순서는 ListCandidateGames 참고)
+    dictPicks: 후보가 여러 개일 때 사용자가 골라 둔 것 {후보 이름표: 게임 열쇠}. 있으면 그걸 써요.
+    """
+    listGames = ListCandidateGames(objSteamStatus, setRunningExes, listMappedKeys, listFolderGames)
+    if not listGames:
+        return None
+    if len(listGames) > 1 and dictPicks:
+        strPicked = dictPicks.get(CandidatesKey(listGames))
+        for objGame in listGames:
+            if objGame.strGameId == strPicked:
+                return objGame
+    return listGames[0]

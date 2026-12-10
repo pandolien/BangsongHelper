@@ -29,7 +29,7 @@ import socketio  # noqa: F401  (순서 맞추기용)
 from PySide6.QtCore import QObject, QRunnable, Qt, QThreadPool, QTimer, Signal
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog, QFileDialog, QFormLayout, QFrame, QGroupBox,
-    QHBoxLayout,
+    QHBoxLayout, QListWidget,
     QSplitter, QHeaderView, QInputDialog, QLabel, QLineEdit, QMainWindow, QMessageBox, QPlainTextEdit, QPushButton,
     QScrollArea, QSpinBox, QTableWidget, QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget,
 )
@@ -39,8 +39,8 @@ from chzzk import (
     LoginWithBrowser,
 )
 from game_detect import (
-    DICT_KNOWN_GAMES, DetectedGame, KeyFromInput, KeyToDisplay, ListFolderGames, ListRunningExeNames,
-    ListWindowedPrograms, PickCurrentGame,
+    DICT_KNOWN_GAMES, SET_LAUNCHER_EXES, CandidatesKey, DetectedGame, KeyFromInput, KeyToDisplay, ListCandidateGames,
+    ListFolderGames, ListRunningExeNames, ListWindowedPrograms, PickCurrentGame, SetUserLaunchers,
 )
 from category_match import FallbackCategory, FindCategoryForGame, IsFallbackCategory, TUPLE_FALLBACK_CATEGORY
 from game_map import GameMap, GameMapEntry
@@ -193,6 +193,10 @@ class MainWindow(QMainWindow):
         # 지금 하는 게임 (스팀에서 게임 중이면 스팀, 아니면 실행 중인 프로그램에서 찾은 것). 없으면 None
         self.objCurrentGame: Optional[DetectedGame] = None
         self.bRefreshing = False  # 새로고침이 겹치지 않게 막는 깃발
+        # 게임이 2개 이상 같이 잡혔을 때: 이번 실행 동안 고른 것 {후보 묶음: 게임 열쇠} · 지금 떠 있는 고르기 창
+        self.dictSessionGamePicks: dict = {}
+        self.dlgGamePick: Optional[QDialog] = None
+        SetUserLaunchers(self.dictConfig["app"].get("ignored_launchers") or [])  # 사용자가 더 넣은 런처도 무시해요.
 
         # 스팀 게임 ↔ 치지직 카테고리 짝꿍 목록 (data/game_map.txt)
         self.objGameMap = GameMap()
@@ -439,6 +443,8 @@ class MainWindow(QMainWindow):
         objSettings.addAction("키 · ID · 서버 주소...", self.OnOpenSettingsClicked)
         objSettings.addAction("알림 소리...", self.OnAlarmSettingsClicked)
         objSettings.addAction("색상...", self.OnThemeClicked)
+        objSettings.addAction("무시할 런처 목록...", self.OnIgnoredLaunchersClicked)
+        objSettings.addAction("게임 고른 것 잊기 (여러 게임이 잡힐 때)", self.OnForgetGamePicksClicked)
         objSettings.addSeparator()
         objSettings.addAction("이전 설정 가져오기...", self.OnImportConfigClicked)
 
@@ -1526,9 +1532,23 @@ class MainWindow(QMainWindow):
 
     def _UpdateCurrentGame(self, bAutoSync: bool = True) -> None:
         """마지막 스팀 상태 + 실행 중인 프로그램으로 '지금 하는 게임' 을 다시 정하고, 화면과 자동 변경에 반영해요."""
+        listCandidates = ListCandidateGames(self.objLastSteamStatus, self.setLastRunningExes,
+                                            [objEntry.strSteamGameId for objEntry in self.objGameMap.ListEntries()],
+                                            self.listLastFolderGames if self.chkFolderGames.isChecked() else [])
+        dictPicks = dict(self.dictConfig["app"].get("game_picks") or {})
+        dictPicks.update(self.dictSessionGamePicks)
         self.objCurrentGame = PickCurrentGame(self.objLastSteamStatus, self.setLastRunningExes,
                                               [objEntry.strSteamGameId for objEntry in self.objGameMap.ListEntries()],
-                                              self.listLastFolderGames if self.chkFolderGames.isChecked() else [])
+                                              self.listLastFolderGames if self.chkFolderGames.isChecked() else [],
+                                              dictPicks)
+        # 게임이 2개 이상 잡혔는데 아직 안 골랐으면 → 알림 소리와 함께 고르기 창을 띄우고, 고를 때까지 자동 변경은 쉬어요.
+        bNeedPick = len(listCandidates) > 1 and CandidatesKey(listCandidates) not in dictPicks
+        if bNeedPick:
+            self._AskGamePick(listCandidates)
+            bAutoSync = False
+        elif self.dlgGamePick is not None:
+            self.dlgGamePick.setProperty("autoClosed", True)
+            self.dlgGamePick.close()  # 후보가 하나로 줄었으면 고르기 창은 닫아요.
         objGame = self.objCurrentGame
         if self.objNoticeGame is not None and (objGame is None or objGame.strGameId != self.objNoticeGame.strGameId):
             self._ClearNotice()  # 다른 게임으로 바뀌었거나 게임이 꺼졌으면 예전 알림은 지워요.
@@ -1544,6 +1564,102 @@ class MainWindow(QMainWindow):
         self._UpdateManageSteamGame(objGame)
         if bAutoSync:
             self._AutoSyncCategory(objGame)
+
+    def _AskGamePick(self, listCandidates: list) -> None:
+        """게임이 2개 이상 같이 잡혔을 때 하나를 고르게 해요. (방송을 막지 않게 창을 띄워 두기만 해요)"""
+        strKey = CandidatesKey(listCandidates)
+        if self.dlgGamePick is not None:
+            if self.dlgGamePick.property("candidatesKey") == strKey:
+                return  # 같은 후보로 이미 물어보는 중
+            self.dlgGamePick.setProperty("autoClosed", True)  # 후보가 바뀌었어요 → 새로 물어봐요.
+            self.dlgGamePick.close()
+
+        dlgPick = QDialog(self)
+        dlgPick.setWindowTitle("게임이 여러 개 잡혔어요")
+        dlgPick.setProperty("candidatesKey", strKey)
+        dlgPick.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+        objLayout = QVBoxLayout(dlgPick)
+        lblText = QLabel("지금 실행 중인 게임이 여러 개 보여요. 방송 카테고리에 쓸 게임을 골라 주세요.\n"
+                         "(고를 때까지 카테고리 자동 변경은 쉬어요)")
+        lblText.setWordWrap(True)
+        objLayout.addWidget(lblText)
+        lstGames = QListWidget()
+        for objGame in listCandidates:
+            lstGames.addItem(f"{objGame.strGameName}  [{objGame.strSourceName}: {KeyToDisplay(objGame.strGameId)}]")
+        lstGames.setCurrentRow(0)
+        objLayout.addWidget(lstGames)
+        chkRemember = QCheckBox("다음부터 이 게임들이 같이 잡히면 이걸로 (다시 묻지 않기)")
+        chkRemember.setChecked(True)
+        objLayout.addWidget(chkRemember)
+        objButtons = QHBoxLayout()
+        objButtons.addStretch(1)
+        btnOk = QPushButton("이걸로")
+        btnOk.setDefault(True)
+        objButtons.addWidget(btnOk)
+        objLayout.addLayout(objButtons)
+        bState = {"picked": False}
+
+        def _Pick():
+            nRow = max(0, lstGames.currentRow())
+            objGame = listCandidates[nRow]
+            self.dictSessionGamePicks[strKey] = objGame.strGameId
+            if chkRemember.isChecked():
+                dictSaved = dict(self.dictConfig["app"].get("game_picks") or {})
+                dictSaved[strKey] = objGame.strGameId
+                self._SaveAppOption("game_picks", dictSaved)
+            self.Log(f"[게임 고르기] {objGame.strGameName} 으로 정했어요." + (" (다음부터 자동)" if chkRemember.isChecked() else ""))
+            bState["picked"] = True
+            dlgPick.close()
+            self._UpdateCurrentGame()
+
+        def _Closed():
+            if self.dlgGamePick is dlgPick:
+                self.dlgGamePick = None
+            if not bState["picked"] and not dlgPick.property("autoClosed") and strKey not in self.dictSessionGamePicks:
+                # 고르지 않고 닫으면 이번 실행 동안은 맨 위 후보를 써요. (계속 다시 묻지 않게)
+                self.dictSessionGamePicks[strKey] = listCandidates[0].strGameId
+                self.Log(f"[게임 고르기] 고르지 않고 닫아서 {listCandidates[0].strGameName} 을(를) 써요.")
+                QTimer.singleShot(0, self._UpdateCurrentGame)
+
+        btnOk.clicked.connect(_Pick)
+        lstGames.itemDoubleClicked.connect(lambda _objItem: _Pick())
+        dlgPick.finished.connect(lambda _nResult: _Closed())
+        self.dlgGamePick = dlgPick
+        self.Log("[게임 고르기] 게임이 여러 개 잡혔어요: " + ", ".join(objGame.strGameName for objGame in listCandidates))
+        if self.dictConfig["app"].get("notice_sound", True):
+            self.objAlarm.Play("notice")  # 방송 중에도 놓치지 않게 알림 소리
+        dlgPick.show()
+        dlgPick.raise_()
+        dlgPick.activateWindow()
+
+    def OnIgnoredLaunchersClicked(self) -> None:
+        """[설정] → 무시할 런처 목록: 기본 목록에 더해서 게임 감지에서 뺄 프로그램을 한 줄에 하나씩 적어요."""
+        listUser = list(self.dictConfig["app"].get("ignored_launchers") or [])
+        strDefault = ", ".join(sorted(SET_LAUNCHER_EXES))
+        strText, bOk = QInputDialog.getMultiLineText(
+            self, "무시할 런처 목록",
+            "게임 감지에서 항상 뺄 프로그램 이름을 한 줄에 하나씩 적어 주세요. (예: mylauncher.exe)\n"
+            f"기본으로 빼는 런처: {strDefault}",
+            "\n".join(listUser))
+        if not bOk:
+            return
+        listNew = []
+        for strLine in strText.splitlines():
+            strLine = strLine.split("#", 1)[0].strip().strip('"')
+            if strLine and strLine.lower() not in [strItem.lower() for strItem in listNew]:
+                listNew.append(strLine)
+        SetUserLaunchers(listNew)
+        self._SaveAppOption("ignored_launchers", listNew)
+        self.Log(f"무시할 런처 목록 저장: {', '.join(listNew) if listNew else '(기본 목록만)'}")
+        self._UpdateCurrentGame()
+
+    def OnForgetGamePicksClicked(self) -> None:
+        """여러 게임이 잡혔을 때 '다음부터 이걸로' 고른 것을 모두 잊어요. (다음에 다시 물어봐요)"""
+        nCount = len(self.dictConfig["app"].get("game_picks") or {})
+        self.dictSessionGamePicks.clear()
+        self._SaveAppOption("game_picks", {})
+        self.Log(f"게임 고른 것 {nCount}개를 잊었어요. 다음에 여러 게임이 잡히면 다시 물어봐요.")
+        self._UpdateCurrentGame()
 
     def _UpdateManageSteamGame(self, objGame: Optional[DetectedGame]) -> None:
         """방송 관리 칸의 '지금 게임' 글자를 고쳐요."""
@@ -1997,6 +2113,8 @@ class MainWindow(QMainWindow):
         """(새로고침 때마다 불림) 게임이 바뀌었고 짝이 있으면 카테고리를 자동으로 바꿔요."""
         if not self.chkAutoSyncCategory.isChecked():
             return
+        if self.dlgGamePick is not None:
+            return  # 게임이 여러 개 잡혀서 고르는 중이에요. (고르면 다시 불려요)
         if objSteam is None:
             self.strLastAutoSyncGameId = None  # 게임을 끄면 초기화 → 다시 켜면 또 맞춰줘요.
             self.objAutoState = None

@@ -28,7 +28,8 @@ import time
 from typing import Optional
 
 from chzzk import ChzzkApiClient, ChzzkApiError, ChzzkAuthRequiredError, LoginWithBrowser
-from game_detect import DetectedGame, KeyFromInput, KeyToDisplay, ListFolderGames, ListRunningExeNames, PickCurrentGame
+from game_detect import (DetectedGame, KeyFromInput, KeyToDisplay, ListFolderGames, ListRunningExeNames, PickCurrentGame,
+                         SetUserLaunchers)
 from category_match import FallbackCategory, FindCategoryForGame, IsFallbackCategory
 from game_map import GameMap, GameMapEntry
 from config_manager import (
@@ -72,8 +73,9 @@ def DetectCurrentGame(dictConfig: dict, bPrintSteamError: bool = True) -> Option
                            if dictConfig["app"].get("auto_detect_folder_games", True) else [])
     except OSError:
         setExes, listFolderGames = set(), []
+    SetUserLaunchers(dictConfig["app"].get("ignored_launchers") or [])
     return PickCurrentGame(objSteamStatus, setExes, [objEntry.strSteamGameId for objEntry in GameMap().ListEntries()],
-                           listFolderGames)
+                           listFolderGames, dictConfig["app"].get("game_picks") or {})
 
 
 def PrintStatus(dictConfig: dict) -> None:
