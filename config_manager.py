@@ -67,6 +67,9 @@ DICT_DEFAULT_CONFIG = {
     # auto_detect_folder_games: 게임 설치 폴더(에픽 · 넥슨 등)에서 실행된 프로그램도 게임으로 알아보기
     "app": {"refresh_interval_sec": 30, "auto_refresh": False, "use_discord_game_list": True, "notice_sound": True, "auto_sync_category": False, "auto_donation": True, "auto_fallback_various": True,
             "auto_detect_folder_games": True,
+            # ignored_launchers: 게임 감지에서 항상 뺄 런처 프로그램 (기본 목록에 더 넣는 것. 예: "mylauncher.exe")
+            # game_picks: 게임이 2개 이상 같이 잡혔을 때 '다음부터 이걸로' 고른 것 {후보 묶음: 게임 열쇠}
+            "ignored_launchers": [], "game_picks": {},
             "donation_sound": True,  # donation_sound: 후원이 오면 알림 소리 / subscription_sound: 구독이 오면 알림 소리
             "subscription_sound": True,
             # 알림 소리 크기(0~100%) · 음 높이(low / mid / high). 후원 · 구독을 따로 맞춰요. ([설정] → 알림 소리...)
